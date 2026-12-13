@@ -1,0 +1,22 @@
+{
+	"name": "backend",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"scripts": {
+		"dev": "node --env-file=../.env --watch src/main.ts",
+		"start": "node --env-file=../.env src/main.ts",
+		"check": "tsc --noEmit",
+		"test": "node --test \"test/*.test.ts\""
+	},
+	"dependencies": {
+		"@hono/node-server": "^2.1.11",
+		"hono": "^5.0.2",
+		"maxmind": "^5.1.1"
+	},
+	"devDependencies": {
+		"@types/node": "^24.0.0",
+		"typescript": "^6.0.3"
+	}
+}

@@ -1,0 +1,15 @@
+services:
+  worker:
+    build: ./worker
+    # It has to share the host's network to see the LAN. It gets raw sockets and no other privilege.
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ['no-new-privileges:true']
+    read_only: true
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: ${BACKEND_URL:-http://127.0.0.1:4000}
+      WORKER_TOKEN: ${WORKER_TOKEN:?Run "npm run setup" first}
+      WORKER_ID: ${WORKER_ID:-}
+      NETFLOW_PORT: ${NETFLOW_PORT:-}

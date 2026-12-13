@@ -1,0 +1,6 @@
+package-lock.json
+data/
+build/
+.svelte-kit/
+worker/
+README.md
