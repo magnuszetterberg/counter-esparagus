@@ -4,3 +4,4 @@ build/
 .svelte-kit/
 worker/
 README.md
+docs/

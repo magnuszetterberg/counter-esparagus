@@ -176,6 +176,7 @@ export interface Worker {
 	id: string;
 	canSniff: boolean;
 	version: string;
+	netflowPort: number | null;
 	lastSeen: number;
 	online: boolean;
 	interfaces: Iface[];

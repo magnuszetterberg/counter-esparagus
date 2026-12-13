@@ -1,6 +1,7 @@
 """Talks to the backend over plain HTTP with the standard library."""
 
 import base64
+import contextlib
 import http.client
 import json
 import threading
@@ -27,6 +28,10 @@ class Api:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.load(response)
+        except urllib.error.HTTPError as e:
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                e.msg = json.load(e).get("error", e.msg)  # says more than "Bad Request"
+            raise
         except (http.client.HTTPException, ValueError) as e:
             raise OSError(f"unreadable answer from the backend: {e!r}") from e
 
@@ -178,7 +183,7 @@ class Reporter:
                 if error.code == 404:
                     self.failed = True  # the backend no longer knows this job
                     return
-                print(f"Report refused: HTTP {error.code}", flush=True)
+                print(f"Report refused: {error}", flush=True)
                 return
             except OSError:
                 time.sleep(1 + attempt)

@@ -85,7 +85,7 @@
 						{/each}
 					</tbody>
 				</table>
-			</div>{:else}<p class="muted">Passes on packets captured elsewhere.</p>{/if}
+			</div>{:else}<p class="muted">Sends in data from elsewhere.</p>{/if}
 	</section>
 {/each}
 

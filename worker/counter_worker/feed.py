@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from . import VERSION, net
+from . import API_VERSION, VERSION, net
 from .client import Api, Reporter
 from .detect import Detector
 from .observe import Connections, Observer
@@ -99,7 +99,11 @@ def main():
 
     finished, status, error = threading.Event(), "done", None
     try:
-        api.call("POST", "/worker/hello", {"id": api.id, "version": VERSION, "canSniff": False, "interfaces": []})
+        api.call(
+            "POST",
+            "/worker/hello",
+            {"id": api.id, "api": API_VERSION, "version": VERSION, "canSniff": False, "interfaces": []},
+        )
         out = Reporter(api, api.call("POST", f"/worker/{api.id}/feed", {"source": options.source})["id"])
     except OSError as e:
         sys.exit(f"Cannot reach the backend at {api.url}: {e}")

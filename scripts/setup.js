@@ -27,8 +27,10 @@ BACKEND_URL=http://127.0.0.1:4000
 DB_PATH=data/network.db
 
 # UI_TOKEN: frontend server -> backend. WORKER_TOKEN: workers -> backend.
+# READ_TOKEN: for your own programs, which can only read with it. Leave it empty to turn it off. See docs/api.md.
 UI_TOKEN=${token()}
 WORKER_TOKEN=${token()}
+READ_TOKEN=${token()}
 
 # A device counts as offline after this many seconds without an answer.
 OFFLINE_AFTER=300

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { openDb } from '../src/db.ts';
@@ -324,4 +325,102 @@ test('a body that is too large is refused, even without a stated length', async 
 	const headers = { authorization: 'Bearer worker-token', 'content-type': 'application/json' };
 	const response = await app.request('/worker/hello', { method: 'POST', headers, body, duplex: 'half' } as RequestInit);
 	assert.equal(response.status, 413);
+});
+
+test('whoever writes a worker is told what was left out, and why', async () => {
+	const { call } = setup();
+	await call('worker-token', 'POST', '/worker/hello', { id: 'f', interfaces: [] });
+	const { id } = (await (await call('worker-token', 'POST', '/worker/f/feed', { source: 'x' })).json()) as any;
+	const mac = 'aa:bb:cc:00:00:01';
+	const report = async (body: object) =>
+		((await (await call('worker-token', 'POST', '/worker/f/report', { jobId: id, ...body })).json()) as any).ignored;
+
+	assert.deepEqual(
+		await report({ seen: [{ mac, ip: '192.168.1.9' }], facts: [{ mac, kind: 'room', value: 'Hall' }] }),
+		[]
+	);
+	assert.deepEqual(
+		await report({
+			fact: [],
+			seen: [{ mac: 'AA:BB:CC:00:00:01' }, { mac: 'x' }, null],
+			facts: [{ mac: 'aa:bb:cc:00:00:99', kind: 'room', value: 'Hall' }],
+			flows: [
+				{ mac, peer: 'example.com' },
+				{ ip: '192.168.1.77', peer: '8.8.8.8' }
+			],
+			findings: [{ mac, kind: 'odd', severity: 'urgent' }],
+			names: {}
+		}),
+		[
+			{ reason: 'unknown field "fact"', count: 1 },
+			{ reason: 'seen: mac must be a MAC address in lower case, such as aa:bb:cc:00:00:01', count: 2 },
+			{ reason: 'seen: must be an object', count: 1 },
+			{ reason: 'flows: peer must be an IP address', count: 1 },
+			{ reason: 'findings: severity must be high, medium or low', count: 1 },
+			{ reason: 'names: must be a list', count: 1 },
+			{ reason: 'facts: aa:bb:cc:00:00:99 is not a known device, report it in "seen" first', count: 1 },
+			{ reason: 'flows: no known device has the address 192.168.1.77', count: 1 }
+		]
+	);
+});
+
+test('the version of the API is stated, and a worker made for another one is refused', async () => {
+	const { call } = setup();
+	const hello = (api?: number) => call('worker-token', 'POST', '/worker/hello', { id: 'w', api, interfaces: [] });
+	assert.equal((await hello()).status, 200);
+	assert.deepEqual(await (await hello(1)).json(), { ok: true, api: 1 });
+	const refused = await hello(2);
+	assert.equal(refused.status, 400);
+	assert.match(((await refused.json()) as any).error, /version 1 of the API, the worker version 2/);
+	for (const path of ['/api/devices', '/api/nothing', '/nothing'])
+		assert.equal((await call('ui-token', 'GET', path)).headers.get('api-version'), '1', path);
+});
+
+test('the read-only token can look, but not change anything or see saved contents', async () => {
+	const store = new Store(openDb(':memory:'), 300_000);
+	const { app } = createApp(store, { ui: 'ui-token', worker: 'worker-token', read: 'read-token' });
+	const mac = 'aa:bb:cc:00:00:01';
+	store.workerHello('f', { canSniff: false, interfaces: [], version: '1' });
+	const payload = new Uint8Array([112, 119]);
+	const finding = {
+		mac,
+		kind: 'odd',
+		severity: 'high' as const,
+		key: '',
+		summary: 'x',
+		detail: '',
+		peer: null,
+		port: null,
+		payload
+	};
+	store.applyReport('f', { jobId: store.startFeed('f', 'x').id, seen: [{ mac }], findings: [finding] });
+
+	const call = (token: string, method: string, path: string) =>
+		app.request(`/api${path}`, {
+			method,
+			headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+			...(method === 'PATCH' && { body: '{"dismissed":true}' })
+		});
+	const payloadSeenBy = async (token: string) =>
+		((await (await call(token, 'GET', '/findings')).json()) as any)[0].payload;
+	assert.deepEqual(await (await call('read-token', 'GET', '')).json(), { version: 1, readOnly: true });
+	assert.equal((await call('read-token', 'GET', `/devices/${mac}`)).status, 200);
+	assert.equal(await payloadSeenBy('read-token'), null);
+	assert.equal(await payloadSeenBy('ui-token'), 'cHc=');
+	assert.equal((await call('read-token', 'GET', `/devices/${mac}/payloads`)).status, 403);
+	assert.equal((await call('read-token', 'PATCH', '/findings/1')).status, 403);
+	assert.equal((await call('read-token', 'DELETE', `/devices/${mac}`)).status, 403);
+	assert.equal((await app.request('/worker/f/jobs', { headers: { authorization: 'Bearer read-token' } })).status, 401);
+	assert.ok(store.getDevice(mac));
+});
+
+test('docs/api.md describes every address', async () => {
+	const { app } = createApp(new Store(openDb(':memory:'), 300_000), { ui: 'ui-token', worker: 'worker-token' });
+	const docs = await readFile(new URL('../../docs/api.md', import.meta.url), 'utf8');
+	const routes = new Set(app.routes.filter((r) => r.method !== 'ALL').map((r) => `${r.method} ${r.path}`));
+	assert.ok(routes.size > 20);
+	assert.deepEqual(
+		[...routes].filter((route) => !docs.includes(`\`${route}\``)),
+		[]
+	);
 });

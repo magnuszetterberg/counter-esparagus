@@ -9,7 +9,7 @@ import traceback
 import urllib.error
 import urllib.parse
 
-from . import VERSION, net
+from . import API_VERSION, VERSION, net
 from .client import Api, Reporter
 from .jobs import JOBS
 
@@ -29,6 +29,7 @@ class Worker:
             "/worker/hello",
             {
                 "id": self.api.id,
+                "api": API_VERSION,
                 "version": VERSION,
                 "canSniff": net.can_sniff(),
                 "netflowPort": NETFLOW_PORT,

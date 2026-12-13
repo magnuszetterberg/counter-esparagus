@@ -1,7 +1,11 @@
 import { isIP } from 'node:net';
+import { Ignored } from './ignored.ts';
 import type { Fact, Finding, Flow, Iface, JobType, Packet, Payload, Report } from './types.ts';
 
 export class BadRequest extends Error {}
+
+/** Goes up when a change would break workers or programs that others wrote. See docs/api.md. */
+export const API_VERSION = 1;
 
 type Obj = Record<string, unknown>;
 
@@ -37,6 +41,10 @@ export function isPrivateIp(ip: unknown): ip is string {
 
 export function parseHello(body: unknown) {
 	const b = obj(body);
+	if (b.api !== undefined && b.api !== API_VERSION)
+		throw new BadRequest(
+			`This backend uses version ${API_VERSION} of the API, the worker version ${text(b.api, 10)}. Update the older one.`
+		);
 	const id = text(b.id, 64);
 	if (!/^[\w.\-]{1,64}$/.test(id)) throw new BadRequest('Invalid worker id');
 	const interfaces: Iface[] = list(b.interfaces, 64)
@@ -61,10 +69,38 @@ export function parseHello(body: unknown) {
 	};
 }
 
-export function parseReport(body: unknown): Report {
+const SEVERITIES = ['high', 'medium', 'low'];
+const REPORT_FIELDS = 'jobId status error progress stats swept seen facts flows findings payloads names packets'.split(
+	' '
+);
+const BAD_MAC = 'mac must be a MAC address in lower case, such as aa:bb:cc:00:00:01';
+
+/** Reads what it can. Entries that can't be used are left out, and `ignored` says why. */
+export function parseReport(body: unknown, ignored = new Ignored()): Report {
 	const b = obj(body);
+	for (const field of Object.keys(b))
+		if (!REPORT_FIELDS.includes(field)) ignored.add(`unknown field "${text(field, 30)}"`);
+
+	/** Goes through the entries of one field. `parse` returns the entry, or text that says what is wrong with it. */
+	const entries = <T extends object>(field: string, max: number, parse: (entry: Obj) => T | string): T[] => {
+		const all = b[field] ?? [];
+		if (!Array.isArray(all)) {
+			ignored.add(`${field}: must be a list`);
+			return [];
+		}
+		if (all.length > max) ignored.add(`${field}: only the first ${max} are read`, all.length - max);
+		const good: T[] = [];
+		for (const entry of all.slice(0, max)) {
+			const parsed = entry && typeof entry === 'object' ? parse(entry) : 'must be an object';
+			if (typeof parsed === 'string') ignored.add(`${field}: ${parsed}`);
+			else good.push(parsed);
+		}
+		return good;
+	};
+
 	const report: Report = { jobId: text(b.jobId, 36) };
 	if (b.status === 'done' || b.status === 'failed' || b.status === 'stopped') report.status = b.status;
+	else if (b.status) ignored.add('status: must be done, failed or stopped');
 	if (b.error) report.error = text(b.error, 500);
 	if (b.progress) report.progress = text(b.progress, 200);
 	if (b.stats)
@@ -74,22 +110,31 @@ export function parseReport(body: unknown): Report {
 				.map(([k, v]) => [text(k, 30), num(v)])
 		);
 	if (typeof b.swept === 'string' && CIDR.test(b.swept)) report.swept = b.swept;
-	report.seen = list(b.seen, 2000)
-		.filter((s) => isMac(s.mac))
-		.map((s) => ({
-			mac: s.mac as string,
-			...(isPrivateIp(s.ip) && { ip: s.ip }),
-			...(typeof s.network === 'string' && CIDR.test(s.network) && { network: s.network })
-		}));
-	report.facts = list(b.facts, 5000)
-		.filter((f) => isMac(f.mac) && /^[a-z_0-9]{1,32}$/.test(String(f.kind)) && f.kind !== 'vendor')
-		.map((f): Fact => ({ mac: f.mac as string, kind: f.kind as string, value: text(f.value) }))
-		.filter((f) => f.value);
-	report.flows = list(b.flows, 5000)
-		.filter((f) => isMac(f.mac) || isPrivateIp(f.ip))
-		.map((f): Flow => ({
+	else if (b.swept) ignored.add('swept: must be a network such as 192.168.1.0/24');
+
+	report.seen = entries('seen', 2000, (s) => {
+		if (!isMac(s.mac)) return BAD_MAC;
+		const ip = isPrivateIp(s.ip) ? { ip: s.ip } : {};
+		const network = typeof s.network === 'string' && CIDR.test(s.network) ? { network: s.network } : {};
+		if (s.ip && !ip.ip) ignored.add('seen: ip must be a private IPv4 address, so only the rest was used');
+		if (s.network && !network.network)
+			ignored.add('seen: network must look like 192.168.1.0/24, so only the rest was used');
+		return { mac: s.mac, ...ip, ...network };
+	});
+	report.facts = entries('facts', 5000, (f): Fact | string => {
+		if (!isMac(f.mac)) return BAD_MAC;
+		if (!/^[a-z_0-9]{1,32}$/.test(String(f.kind))) return 'kind must be 1 to 32 of a-z, 0-9 and _';
+		if (f.kind === 'vendor') return 'the vendor is worked out from the MAC address';
+		const value = text(f.value);
+		return value ? { mac: f.mac, kind: f.kind as string, value } : 'value is empty';
+	});
+	report.flows = entries('flows', 5000, (f): Flow | string => {
+		if (!isMac(f.mac) && !isPrivateIp(f.ip)) return 'needs the mac or the private IPv4 address (ip) of a device';
+		const peer = text(f.peer, 45);
+		if (!isIP(peer)) return 'peer must be an IP address';
+		return {
 			...(isMac(f.mac) ? { mac: f.mac } : { ip: f.ip as string }),
-			peer: text(f.peer, 45),
+			peer,
 			proto: text(f.proto, 12),
 			port: num(f.port),
 			side: f.side === 'self' ? 'self' : 'peer',
@@ -98,38 +143,45 @@ export function parseReport(body: unknown): Report {
 			sentBytes: num(f.sentBytes),
 			receivedPackets: num(f.receivedPackets),
 			receivedBytes: num(f.receivedBytes)
-		}));
-	report.findings = list(b.findings, 200)
-		.filter(
-			(f) =>
-				isMac(f.mac) && /^[a-z_]{1,32}$/.test(String(f.kind)) && ['high', 'medium', 'low'].includes(String(f.severity))
-		)
-		.map((f): Finding => ({
-			mac: f.mac as string,
+		};
+	});
+	report.findings = entries('findings', 200, (f): Finding | string => {
+		if (!isMac(f.mac)) return BAD_MAC;
+		if (!/^[a-z_]{1,32}$/.test(String(f.kind))) return 'kind must be 1 to 32 of a-z and _';
+		if (!SEVERITIES.includes(String(f.severity))) return 'severity must be high, medium or low';
+		const summary = text(f.summary, 200);
+		if (!summary) return 'summary is empty';
+		return {
+			mac: f.mac,
 			kind: f.kind as string,
 			severity: f.severity as Finding['severity'],
 			key: text(f.key, 100),
-			summary: text(f.summary, 200),
+			summary,
 			detail: text(f.detail, 600),
 			peer: f.peer ? text(f.peer, 45) : null,
 			port: f.port ? num(f.port) : null,
 			payload: f.payload ? blob(f.payload) : null
-		}));
-	report.payloads = list(b.payloads, 100)
-		.filter((p) => isMac(p.mac))
-		.map((p): Payload => ({
-			mac: p.mac as string,
+		};
+	});
+	report.payloads = entries('payloads', 100, (p): Payload | string => {
+		if (!isMac(p.mac)) return BAD_MAC;
+		return {
+			mac: p.mac,
 			peer: text(p.peer, 45),
 			proto: text(p.proto, 12),
 			port: num(p.port),
 			sent: p.sent === true,
 			size: num(p.size),
 			data: blob(p.data)
-		}));
-	report.names = list(b.names, 1000)
-		.map((n) => ({ ip: text(n.ip, 45), name: text(n.name, 253).toLowerCase() }))
-		.filter((n) => isIP(n.ip) && n.name);
-	report.packets = list(b.packets, 500).map((p): Packet => ({
+		};
+	});
+	report.names = entries('names', 1000, (n) => {
+		const ip = text(n.ip, 45);
+		const name = text(n.name, 253).toLowerCase();
+		if (!isIP(ip)) return 'ip must be an IP address';
+		return name ? { ip, name } : 'name is empty';
+	});
+	report.packets = entries('packets', 500, (p): Packet => ({
 		ts: num(p.ts),
 		proto: text(p.proto, 12),
 		src: text(p.src, 45),

@@ -138,6 +138,12 @@ can see where it goes and how much, but not what it says.
 This traffic, including the token, is not encrypted, so only do it on a network you trust. The web page has no login
 and only answers on localhost.
 
+## Extending it
+
+- [docs/api.md](docs/api.md) describes the API, for programs that read the data and workers that send it in.
+- [docs/extending.md](docs/extending.md) shows how to add a worker, an identification or alert rule, or a job type.
+- [examples/lease-names.js](examples/lease-names.js) is a small worker to copy.
+
 ## Privacy
 
 This app records who uses the network, and when. Only run it on a network that is yours, and tell the people who share

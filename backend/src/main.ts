@@ -15,7 +15,7 @@ store.reapSessions();
 const threats = config.threatsDir ? openThreats(config.threatsDir, () => recheck()) : undefined;
 const { app, tick, lookout, recheck } = createApp(
 	store,
-	{ ui: config.uiToken, worker: config.workerToken },
+	{ ui: config.uiToken, worker: config.workerToken, read: config.readToken },
 	openGeo(config.geoDir),
 	threats
 );

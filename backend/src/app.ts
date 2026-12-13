@@ -4,11 +4,13 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import type { Geo } from './geo.ts';
+import { Ignored } from './ignored.ts';
 import { createNamer, isPublic } from './peers.ts';
 import type { Store } from './store.ts';
 import type { Threats } from './threats.ts';
 import type { Packet } from './types.ts';
 import {
+	API_VERSION,
 	BadRequest,
 	checkSweepable,
 	isMac,
@@ -20,7 +22,7 @@ import {
 } from './validate.ts';
 import { createWatch } from './watch.ts';
 
-type Vars = { Variables: { workerId: string } };
+type Vars = { Variables: { readOnly: boolean } };
 type Topic = 'devices' | 'jobs' | 'workers';
 
 const MAX_BODY = 4 * 1024 * 1024;
@@ -29,16 +31,26 @@ const DAY = 86_400_000;
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-function bearer(token: string): MiddlewareHandler {
-	const expected = digest(token);
+/** Lets requests through that carry the token. The optional second one can look, but not change anything. */
+function bearer(token: string, readToken?: string): MiddlewareHandler<Vars> {
+	const full = digest(token);
+	const read = readToken ? digest(readToken) : undefined;
 	return async (c, next) => {
-		const given = /^Bearer (.+)$/.exec(c.req.header('authorization') ?? '')?.[1] ?? '';
-		if (!timingSafeEqual(digest(given), expected)) return c.json({ error: 'Unauthorized' }, 401);
+		const given = digest(/^Bearer (.+)$/.exec(c.req.header('authorization') ?? '')?.[1] ?? '');
+		const readOnly = !!read && timingSafeEqual(given, read);
+		if (!readOnly && !timingSafeEqual(given, full)) return c.json({ error: 'Unauthorized' }, 401);
+		if (readOnly && c.req.method !== 'GET') return c.json({ error: 'This token can only read' }, 403);
+		c.set('readOnly', readOnly);
 		await next();
 	};
 }
 
-export function createApp(store: Store, tokens: { ui: string; worker: string }, geo?: Geo, threats?: Threats) {
+export function createApp(
+	store: Store,
+	tokens: { ui: string; worker: string; read?: string },
+	geo?: Geo,
+	threats?: Threats
+) {
 	const app = new Hono<Vars>();
 	const bus = new EventEmitter().setMaxListeners(0);
 	const recent: Packet[] = [];
@@ -54,6 +66,10 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 		return c.json({ error: 'Internal error' }, 500);
 	});
 	app.notFound((c) => c.json({ error: 'Not found' }, 404));
+	app.use('*', async (c, next) => {
+		c.header('API-Version', String(API_VERSION));
+		await next();
+	});
 	app.use('*', bodyLimit({ maxSize: MAX_BODY, onError: (c) => c.json({ error: 'Too large' }, 413) }));
 	app.use('*', async (c, next) => {
 		const hasBody = c.req.method === 'POST' || c.req.method === 'PATCH' || c.req.method === 'PUT';
@@ -67,7 +83,9 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 	// ---- for the frontend -----------------------------------------------
 
 	const api = new Hono<Vars>();
-	api.use('*', bearer(tokens.ui));
+	api.use('*', bearer(tokens.ui, tokens.read));
+
+	api.get('/', (c) => c.json({ version: API_VERSION, readOnly: c.get('readOnly') }));
 
 	api.get('/devices', (c) => {
 		const since = store.now() - DAY;
@@ -87,7 +105,11 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 		changed('devices');
 		return c.json(store.getDevice(mac));
 	});
-	api.get('/findings', (c) => c.json(store.listFindings(c.req.query('mac'))));
+	api.get('/findings', (c) => {
+		const findings = store.listFindings(c.req.query('mac'));
+		// What devices sent can include passwords, which a program that only reads has no need for.
+		return c.json(c.get('readOnly') ? findings.map((f) => ({ ...f, payload: null })) : findings);
+	});
 	api.get('/findings/:id/connections', async (c) => {
 		await geo?.ready();
 		const contacts = store.findingContacts(Number(c.req.param('id')) || 0).filter((x) => isPublic(x.peer));
@@ -116,7 +138,10 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 		changed('devices');
 		return c.json({ ok: true });
 	});
-	api.get('/devices/:mac/payloads', (c) => c.json(store.listPayloads(c.req.param('mac'))));
+	api.get('/devices/:mac/payloads', (c) => {
+		if (c.get('readOnly')) return c.json({ error: 'This token cannot read saved contents' }, 403);
+		return c.json(store.listPayloads(c.req.param('mac')));
+	});
 	api.delete('/devices/:mac/payloads', (c) => {
 		store.deletePayloads(c.req.param('mac'));
 		changed('devices');
@@ -248,7 +273,7 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 		store.workerHello(id, info);
 		changed('workers');
 		changed('jobs');
-		return c.json({ ok: true });
+		return c.json({ ok: true, api: API_VERSION });
 	});
 
 	/** Long poll: answers at once when there is work, otherwise after ~20 s. */
@@ -285,9 +310,10 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 
 	worker.post('/:id/report', async (c) => {
 		const id = c.req.param('id');
-		const report = parseReport(await c.req.json());
+		const ignored = new Ignored();
+		const report = parseReport(await c.req.json(), ignored);
 		store.touchWorker(id);
-		const result = store.applyReport(id, report);
+		const result = store.applyReport(id, report, ignored);
 		if (!result) return c.json({ error: 'No such job' }, 404);
 		if (result.devicesChanged) changed('devices');
 		if (result.jobChanged) changed('jobs');
@@ -296,7 +322,7 @@ export function createApp(store: Store, tokens: { ui: string; worker: string }, 
 			recent.splice(0, recent.length - PACKET_HISTORY);
 			bus.emit('packets', report.packets);
 		}
-		return c.json({ ok: true, stop: result.stop });
+		return c.json({ ok: true, stop: result.stop, ignored: ignored.list() });
 	});
 
 	app.route('/api', api);

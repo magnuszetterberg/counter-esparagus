@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { transaction } from './db.ts';
 import { identify } from './identify.ts';
+import { Ignored } from './ignored.ts';
 import { isPrivateMac, vendorOf } from './oui.ts';
 import { isPublic } from './peers.ts';
 import type { Finding, Iface, JobType, Report } from './types.ts';
@@ -142,7 +143,7 @@ export class Store {
 
 	// ---- reports from workers -------------------------------------------
 
-	applyReport(workerId: string, report: Report) {
+	applyReport(workerId: string, report: Report, ignored = new Ignored()) {
 		return transaction(this.db, () => {
 			const job = this.#get('SELECT * FROM jobs WHERE id = ? AND worker_id = ?', report.jobId, workerId);
 			if (!job) return null;
@@ -153,10 +154,14 @@ export class Store {
 				this.#sighting(s.mac, s.ip, s.network);
 				touched.add(s.mac);
 			}
-			const known = (mac: string) => touched.has(mac) || !!this.#get('SELECT 1 FROM devices WHERE mac = ?', mac);
+			const known = (mac: string, field: string) => {
+				const found = touched.has(mac) || !!this.#get('SELECT 1 FROM devices WHERE mac = ?', mac);
+				if (!found) ignored.add(`${field}: ${mac} is not a known device, report it in "seen" first`);
+				return found;
+			};
 			const changed = new Set<string>(touched);
 			for (const f of report.facts ?? []) {
-				if (!known(f.mac)) continue;
+				if (!known(f.mac, 'facts')) continue;
 				this.#run(
 					`INSERT INTO facts (mac, kind, value, first_seen, last_seen) VALUES (?,?,?,?,?)
 					 ON CONFLICT DO UPDATE SET last_seen = excluded.last_seen`,
@@ -171,7 +176,8 @@ export class Store {
 			const talked = new Set<string>();
 			for (const f of report.flows ?? []) {
 				const mac = f.mac ?? this.#deviceAt(f.ip!);
-				if (!mac || !known(mac)) continue;
+				if (!mac) ignored.add(`flows: no known device has the address ${f.ip}`);
+				if (!mac || !known(mac, 'flows')) continue;
 				talked.add(mac);
 				this.#run(
 					`INSERT INTO connections (mac, peer, proto, port, side, sent_packets, sent_bytes, received_packets, received_bytes, tls, first_seen, last_seen)
@@ -212,13 +218,15 @@ export class Store {
 				);
 			}
 			for (const f of report.findings ?? []) {
-				if (known(f.mac) && !this.#isExpected(f.mac, f.kind)) {
+				if (!known(f.mac, 'findings')) continue;
+				if (this.#isExpected(f.mac, f.kind)) ignored.add(`findings: ${f.kind} is normal for ${f.mac}`);
+				else {
 					this.raiseFinding(f, now, now);
 					talked.add(f.mac);
 				}
 			}
 			for (const p of report.payloads ?? []) {
-				if (!known(p.mac)) continue;
+				if (!known(p.mac, 'payloads')) continue;
 				this.#run(
 					'INSERT INTO payloads (mac, at, peer, proto, port, sent, size, data) VALUES (?,?,?,?,?,?,?,?)',
 					p.mac,
