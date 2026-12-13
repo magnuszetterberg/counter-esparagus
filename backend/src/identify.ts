@@ -180,6 +180,9 @@ export function identify(facts: { kind: string; value: string }[]): Identity {
 
 const tidyVendor = (v: string) =>
 	v
-		.replace(/[,.]?\s*\b(inc|ltd|co|corp|corporation|gmbh|ab|llc|limited|technologies|electronics)\b\.?/gi, '')
+		.replace(
+			/[,.]?\s*\b(inc|incorporated|ltd|co|corp|corporation|gmbh|ab|llc|limited|technologies|electronics)\b\.?/gi,
+			''
+		)
 		.replace(/[\s,.]+$/, '')
 		.trim() || v;

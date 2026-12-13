@@ -1,6 +1,14 @@
 # Counter-Esparagus
 
-Finds and identifies the devices on your LAN, and keeps a record of when they come and go.
+Finds and identifies the devices on your LAN, keeps a record of when they come and go, and shows where they send data.
+
+![The globe, with lines from home to the places that devices exchange data with](docs/screenshots/globe.png)
+
+| Devices | Data use | Alerts |
+|---|---|---|
+| [![List of devices with type, make, address and when they were online](docs/screenshots/devices.png)](docs/screenshots/devices.png) | [![Chart of data sent over a week, and a table per device](docs/screenshots/data-use.png)](docs/screenshots/data-use.png) | [![Three alerts, each with its reason](docs/screenshots/alerts.png)](docs/screenshots/alerts.png) |
+
+The household in these pictures is made up.
 
 ```
 browser ── frontend/ (SvelteKit) ── backend/ (Node, SQLite) ── worker/ (Python, one or more)

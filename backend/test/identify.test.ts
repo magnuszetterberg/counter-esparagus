@@ -19,6 +19,11 @@ test('identifies devices from typical facts', () => {
 	);
 });
 
+test('the make leaves out the legal form of the company', () => {
+	assert.equal(id(['vendor', 'Synology Incorporated']).make, 'Synology');
+	assert.equal(id(['vendor', 'Samsung Electronics Co.,Ltd']).make, 'Samsung');
+});
+
 test('a module maker is never presented as the make', () => {
 	const d = id(['vendor', 'HUNAN FN-LINK TECHNOLOGY LIMITED']);
 	assert.deepEqual([d.type, d.make, d.confidence], ['smart appliance', null, 'low']);
