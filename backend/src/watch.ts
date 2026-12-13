@@ -80,7 +80,11 @@ const bytes = (n: number) =>
 		? `${(n / 1e9).toFixed(1)} GB`
 		: n >= 1e6
 			? `${Math.round(n / 1e6)} MB`
-			: `${Math.max(1, Math.round(n / 1e3))} kB`;
+			: n >= 1e3
+				? `${Math.round(n / 1e3)} kB`
+				: `${n} bytes`;
+/** Whether the device itself made contact. A ping has no port, so it looks the same whoever sent it, and doesn't count. */
+const reachedOut = (c: Contact) => c.side === 'peer' && c.sentPackets > 0 && !c.proto.startsWith('ICMP');
 const unique = <T>(list: T[]) => [...new Set(list)];
 const groupBy = <T>(list: T[], key: (item: T) => string) => Object.values(Object.groupBy(list, key)) as T[][];
 
@@ -116,7 +120,7 @@ export function createWatch(store: Store, geo?: Geo, threats?: Threats) {
 		let raised = 0;
 
 		for (const c of recent) {
-			const threat = c.side === 'peer' ? threats?.check(c.peer) : null;
+			const threat = reachedOut(c) ? threats?.check(c.peer) : null;
 			if (threat) {
 				raised += raise([c], {
 					kind: 'threat',
@@ -247,7 +251,7 @@ export function createWatch(store: Store, geo?: Geo, threats?: Threats) {
 	}
 
 	function newCountries(mac: string, now: number): number {
-		const contacts = store.contactsOf(mac).filter((c) => c.side === 'peer' && isPublic(c.peer));
+		const contacts = store.contactsOf(mac).filter((c) => reachedOut(c) && isPublic(c.peer));
 		const learned = Math.min(...contacts.map((c) => c.firstSeen)) + LEARNING_MS;
 		let raised = 0;
 		for (const group of groupBy(

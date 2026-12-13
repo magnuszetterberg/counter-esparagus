@@ -106,6 +106,24 @@ test('known malicious addresses and behaviour of infected devices', async () => 
 	);
 });
 
+test('a malicious address that pings or scans a device is not something the device contacted', async () => {
+	const { flows, store } = setup();
+	const ping = { peer: '47.6.6.6', proto: 'ICMP', port: 0 };
+	const scan = { sentPackets: 1, sentBytes: 44, receivedPackets: 2, receivedBytes: 88 };
+	assert.deepEqual(
+		await flows(
+			LAPTOP,
+			{ ...ping, sentPackets: 0, sentBytes: 0, receivedPackets: 1, receivedBytes: 72 },
+			{ ...ping, ...scan },
+			{ peer: '47.6.6.6', side: 'self', port: 443, ...scan },
+			{ peer: '47.6.6.6', proto: 'UDP', port: 5060, sentPackets: 0, sentBytes: 0 }
+		),
+		['medium exposed'] // the scan did get an answer on port 443
+	);
+	assert.deepEqual(await flows(LAPTOP, { peer: '47.6.6.6', ...scan }), ['high threat', 'medium exposed']);
+	assert.match((store.listFindings()[0] as any).detail, /It sent 44 bytes and received 88 bytes\./);
+});
+
 test('a dismissed alert stays dismissed, and is not renewed without new traffic', async () => {
 	const { flows, store, clock, watch } = setup();
 	await flows(VACUUM, { port: 23 });
@@ -128,6 +146,7 @@ test('uploads and countries are compared with the past, once there is one', asyn
 	t.t += 80 * HOUR;
 	assert.deepEqual(await later(VACUUM, { sentBytes: 30_000_000 }), ['medium upload']);
 	t.t += 2 * HOUR;
+	assert.deepEqual(await later(VACUUM, { peer: '200.1.1.2', proto: 'ICMP', port: 0 }), ['medium upload']);
 	assert.deepEqual(await later(VACUUM, { peer: '200.1.1.1' }), ['medium new_country', 'medium upload']);
 	clock.t += HOUR * 2;
 	assert.deepEqual(await flows(VACUUM, { sentBytes: 150_000_000 }), ['medium upload']);
