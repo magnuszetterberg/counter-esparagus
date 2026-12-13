@@ -3,10 +3,12 @@
 	import { page } from '$app/state';
 	import favicon from '#lib/assets/favicon.svg';
 	import { live } from '#lib/live.svelte.ts';
+	import { theme, type Choice } from '#lib/theme.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 	$effect(() => live.connect());
+	$effect(() => theme.restore());
 
 	const links = [
 		['/', 'Devices'],
@@ -32,6 +34,16 @@
 			</a>
 		{/each}
 	</nav>
+	<select
+		class="theme"
+		aria-label="Theme"
+		value={theme.choice}
+		onchange={(e) => theme.choose(e.currentTarget.value as Choice)}
+	>
+		<option value="auto">Automatic theme</option>
+		<option value="light">Light theme</option>
+		<option value="dark">Dark theme</option>
+	</select>
 </header>
 {#if live.error}
 	<p class="notice" role="alert">{live.error}. Retrying; what you see may be out of date.</p>
@@ -72,6 +84,12 @@
 		white-space: nowrap;
 		border-bottom: 2px solid transparent;
 	}
+	.theme {
+		margin-left: auto;
+		padding: 4px 8px;
+		font-size: 0.87rem;
+		color: var(--muted);
+	}
 	nav .tag {
 		margin-left: 6px;
 	}
@@ -91,5 +109,12 @@
 		max-width: 1320px;
 		margin: 0 auto;
 		padding: 28px clamp(16px, 4vw, 48px) 64px;
+	}
+	/* Too narrow for one line: the links get their own, below the name and the theme. */
+	@media (max-width: 900px) {
+		nav {
+			order: 1;
+			width: 100%;
+		}
 	}
 </style>

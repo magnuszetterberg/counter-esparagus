@@ -17,6 +17,7 @@
 	import type { GeometryCollection, Topology } from 'topojson-specification';
 	import atlas from 'world-atlas/countries-110m.json';
 	import { bytes } from './format.ts';
+	import { theme } from './theme.svelte.ts';
 
 	let {
 		spots,
@@ -101,6 +102,7 @@
 
 	function colors() {
 		void scheme;
+		void theme.choice;
 		return [...swatches!.children].map((c) => getComputedStyle(c).color) as [
 			string,
 			string,
